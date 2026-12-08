@@ -1,54 +1,38 @@
-// S3: 集約の不変条件
+// Cycle 2 S3: 支払いリポジトリ（ポート + インメモリ実装）。注文IDで引き当てる。
 #include "check.hpp"
-#include "domain/order.hpp"
+#include "domain/money.hpp"
+#include "domain/order_id.hpp"
+#include "domain/payment.hpp"
+#include "domain/payment_repository.hpp"
+#include "infrastructure/in_memory_payment_repository.hpp"
 
 using namespace cafe::domain;
+using cafe::infrastructure::InMemoryPaymentRepository;
 
-TEST(s3_same_product_merges_quantity) {
-  Order order(OrderId("ORD-0001"));
-  order.addItem("coffee", Money(450), Quantity(1));
-  order.addItem("coffee", Money(450), Quantity(2));
-  CHECK(order.lines().size() == 1);
-  CHECK(order.lines()[0].quantity() == Quantity(3));
+TEST(s3_next_id_is_unique_and_prefixed) {
+  InMemoryPaymentRepository repo;
+  const PaymentId a = repo.nextId();
+  const PaymentId b = repo.nextId();
+  CHECK(a.value() == "PAY-0001");
+  CHECK(b.value() == "PAY-0002");
 }
 
-TEST(s3_same_product_with_different_price_is_rejected) {
-  Order order(OrderId("ORD-0001"));
-  order.addItem("coffee", Money(450), Quantity(1));
-  CHECK_THROWS_AS(order.addItem("coffee", Money(500), Quantity(1)), DomainError);
+TEST(s3_save_and_find_by_order_id_via_port) {
+  InMemoryPaymentRepository repo;
+  PaymentRepository& port = repo;  // ポート経由で使えること
+  port.save(Payment(port.nextId(), OrderId("ORD-0001"), Money(900)));
+
+  const auto found = port.findByOrderId(OrderId("ORD-0001"));
+  CHECK(found.has_value());
+  CHECK(found->id() == PaymentId("PAY-0001"));
+  CHECK(found->amount() == Money(900));
+  CHECK(!port.findByOrderId(OrderId("ORD-9999")).has_value());
 }
 
-TEST(s3_merge_overflow_keeps_state_unchanged) {
-  Order order(OrderId("ORD-0001"));
-  order.addItem("coffee", Money(450), Quantity(90));
-  CHECK_THROWS_AS(order.addItem("coffee", Money(450), Quantity(10)), DomainError);
-  CHECK(order.lines()[0].quantity() == Quantity(90));  // 失敗時に状態が壊れない
-}
-
-TEST(s3_max_10_lines) {
-  Order order(OrderId("ORD-0001"));
-  for (int i = 0; i < 10; ++i) order.addItem("item" + std::to_string(i), Money(100), Quantity(1));
-  CHECK_THROWS_AS(order.addItem("item10", Money(100), Quantity(1)), DomainError);
-  CHECK(order.lines().size() == 10);
-}
-
-TEST(s3_cannot_place_empty_order) {
-  Order order(OrderId("ORD-0001"));
-  CHECK_THROWS_AS(order.place(), DomainError);
-  CHECK(order.status() == OrderStatus::Draft);
-}
-
-TEST(s3_place_moves_to_placed) {
-  Order order(OrderId("ORD-0001"));
-  order.addItem("coffee", Money(450), Quantity(1));
-  order.place();
-  CHECK(order.status() == OrderStatus::Placed);
-}
-
-TEST(s3_placed_order_is_frozen) {
-  Order order(OrderId("ORD-0001"));
-  order.addItem("coffee", Money(450), Quantity(1));
-  order.place();
-  CHECK_THROWS_AS(order.addItem("cake", Money(500), Quantity(1)), DomainError);
-  CHECK_THROWS_AS(order.place(), DomainError);
+TEST(s3_find_returns_copy_not_alias) {
+  InMemoryPaymentRepository repo;
+  repo.save(Payment(repo.nextId(), OrderId("ORD-0001"), Money(900)));
+  auto loaded = repo.findByOrderId(OrderId("ORD-0001"));
+  (void)loaded->pay(Money(1000));  // save していない変更
+  CHECK(repo.findByOrderId(OrderId("ORD-0001"))->status() == PaymentStatus::Pending);
 }

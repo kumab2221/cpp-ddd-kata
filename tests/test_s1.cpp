@@ -1,40 +1,35 @@
-// S1: 値オブジェクト (Money, Quantity)
+// Cycle 2 S1: 支払い集約 Payment（Order とは別の集約、OrderId で参照）
 #include "check.hpp"
 #include "domain/domain_error.hpp"
 #include "domain/money.hpp"
-#include "domain/quantity.hpp"
+#include "domain/order_id.hpp"
+#include "domain/payment.hpp"
 
 using namespace cafe::domain;
 
-TEST(s1_money_rejects_negative) {
-  CHECK_THROWS_AS(Money(-1), DomainError);
-  CHECK(Money(0).yen() == 0);
+TEST(s1_payment_starts_pending_and_refers_order_by_id) {
+  const Payment p(PaymentId("PAY-0001"), OrderId("ORD-0001"), Money(900));
+  CHECK(p.status() == PaymentStatus::Pending);
+  CHECK(p.orderId() == OrderId("ORD-0001"));
+  CHECK(p.amount() == Money(900));
+  CHECK_THROWS_AS(PaymentId(""), DomainError);
 }
 
-TEST(s1_money_equality_is_by_value) {
-  CHECK(Money(450) == Money(450));
-  CHECK(!(Money(450) == Money(500)));
+TEST(s1_pay_returns_change_and_becomes_paid) {
+  Payment p(PaymentId("PAY-0001"), OrderId("ORD-0001"), Money(900));
+  CHECK(p.pay(Money(1000)) == Money(100));
+  CHECK(p.status() == PaymentStatus::Paid);
 }
 
-TEST(s1_money_add_returns_new_value) {
-  const Money a(450);
-  const Money b(a + Money(50));
-  CHECK(b.yen() == 500);
-  CHECK(a.yen() == 450);  // 不変
+TEST(s1_insufficient_tender_is_rejected_and_state_unchanged) {
+  Payment p(PaymentId("PAY-0001"), OrderId("ORD-0001"), Money(900));
+  CHECK_THROWS_AS(p.pay(Money(899)), DomainError);
+  CHECK(p.status() == PaymentStatus::Pending);
+  CHECK(p.pay(Money(900)) == Money(0));  // ちょうどは OK
 }
 
-TEST(s1_money_zero) { CHECK(Money::zero() == Money(0)); }
-
-TEST(s1_quantity_range_1_to_99) {
-  CHECK_THROWS_AS(Quantity(0), DomainError);
-  CHECK_THROWS_AS(Quantity(100), DomainError);
-  CHECK(Quantity(1).value() == 1);
-  CHECK(Quantity(99).value() == 99);
+TEST(s1_cannot_pay_twice) {
+  Payment p(PaymentId("PAY-0001"), OrderId("ORD-0001"), Money(900));
+  (void)p.pay(Money(1000));
+  CHECK_THROWS_AS(p.pay(Money(1000)), DomainError);
 }
-
-TEST(s1_quantity_add_respects_range) {
-  CHECK((Quantity(2) + Quantity(3)) == Quantity(5));
-  CHECK_THROWS_AS(Quantity(90) + Quantity(10), DomainError);
-}
-
-TEST(s1_money_times_quantity) { CHECK(Money(450).times(Quantity(3)) == Money(1350)); }

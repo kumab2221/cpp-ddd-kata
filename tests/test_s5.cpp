@@ -1,70 +1,48 @@
-// S5: アプリケーションサービス（ユースケース）
+// Cycle 2 S5: 型で振り分ける同期イベントバス
 #include <string>
 #include <vector>
 
-#include "application/order_application_service.hpp"
+#include "application/event_bus.hpp"
 #include "check.hpp"
-#include "infrastructure/in_memory_order_repository.hpp"
+#include "domain/domain_event.hpp"
+#include "domain/money.hpp"
+#include "domain/order_events.hpp"
+#include "domain/order_id.hpp"
+#include "domain/payment.hpp"
 
-using cafe::application::OrderApplicationService;
-using cafe::application::OrderNotFound;
-using cafe::domain::DomainError;
-using cafe::domain::OrderPlaced;
-using cafe::infrastructure::InMemoryOrderRepository;
+using cafe::application::EventBus;
+using namespace cafe::domain;
 
-TEST(s5_create_add_place_flow) {
-  InMemoryOrderRepository repo;
-  OrderApplicationService app(repo);
-  const std::string id = app.createOrder();
-  app.addItem(id, "coffee", 450, 2);
-  app.placeOrder(id);
-
-  const auto s = app.getOrder(id);
-  CHECK(s.id == id);
-  CHECK(s.status == "Placed");
-  CHECK(s.totalYen == 900);
-  CHECK(s.lineCount == 1);
+TEST(s5_subscriber_receives_its_event_type) {
+  EventBus bus;
+  std::vector<long long> totals;
+  bus.subscribe<OrderPlaced>([&](const OrderPlaced& e) { totals.push_back(e.total.yen()); });
+  bus.publish(OrderPlaced{OrderId("ORD-0001"), Money(900)});
+  CHECK(totals.size() == 1);
+  if (totals.size() != 1) return;
+  CHECK(totals[0] == 900);
 }
 
-TEST(s5_changes_are_persisted_via_repository) {
-  InMemoryOrderRepository repo;
-  OrderApplicationService app(repo);
-  const std::string id = app.createOrder();
-  app.addItem(id, "coffee", 450, 1);
-  CHECK(repo.findById(cafe::domain::OrderId(id))->lines().size() == 1);
+TEST(s5_subscriber_ignores_other_event_types) {
+  EventBus bus;
+  int placedCount = 0;
+  bus.subscribe<OrderPlaced>([&](const OrderPlaced&) { ++placedCount; });
+  bus.publish(PaymentCompleted{PaymentId("PAY-0001"), OrderId("ORD-0001"), Money(900)});
+  CHECK(placedCount == 0);
 }
 
-TEST(s5_unknown_order_throws_not_found) {
-  InMemoryOrderRepository repo;
-  OrderApplicationService app(repo);
-  CHECK_THROWS_AS(app.addItem("ORD-9999", "coffee", 450, 1), OrderNotFound);
-  CHECK_THROWS_AS(app.getOrder("ORD-9999"), OrderNotFound);
+TEST(s5_multiple_subscribers_called_in_subscription_order) {
+  EventBus bus;
+  std::string log;
+  bus.subscribe<OrderPlaced>([&](const OrderPlaced&) { log += "A"; });
+  bus.subscribe<PaymentCompleted>([&](const PaymentCompleted&) { log += "x"; });
+  bus.subscribe<OrderPlaced>([&](const OrderPlaced&) { log += "B"; });
+  bus.publish(OrderPlaced{OrderId("ORD-0001"), Money(900)});
+  CHECK(log == "AB");
 }
 
-TEST(s5_domain_rule_violation_propagates) {
-  InMemoryOrderRepository repo;
-  OrderApplicationService app(repo);
-  const std::string id = app.createOrder();
-  CHECK_THROWS_AS(app.addItem(id, "coffee", -1, 1), DomainError);
-  CHECK_THROWS_AS(app.placeOrder(id), DomainError);
-}
-
-TEST(s5_placed_event_is_published_after_save) {
-  InMemoryOrderRepository repo;
-  std::vector<OrderPlaced> published;
-  std::string statusSeenByHandler;
-  OrderApplicationService* appPtr = nullptr;
-  OrderApplicationService app(repo, [&](const OrderPlaced& e) {
-    published.push_back(e);
-    statusSeenByHandler = appPtr->getOrder(e.orderId.value()).status;  // 保存済みであること
-  });
-  appPtr = &app;
-
-  const std::string id = app.createOrder();
-  app.addItem(id, "coffee", 450, 2);
-  app.placeOrder(id);
-
-  CHECK(published.size() == 1);
-  CHECK(published[0].total.yen() == 900);
-  CHECK(statusSeenByHandler == "Placed");
+TEST(s5_publish_without_subscribers_is_noop) {
+  const EventBus bus;  // publish は const で呼べる
+  bus.publish(OrderPlaced{OrderId("ORD-0001"), Money(900)});
+  CHECK(true);
 }

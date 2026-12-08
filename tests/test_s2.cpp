@@ -1,52 +1,32 @@
-// S2: 識別子・明細(値オブジェクト)・エンティティ(Order)の骨格
+// Cycle 2 S2: 支払い集約がドメインイベント PaymentCompleted を記録する
 #include "check.hpp"
-#include "domain/order.hpp"
+#include "domain/domain_error.hpp"
+#include "domain/money.hpp"
 #include "domain/order_id.hpp"
-#include "domain/order_line.hpp"
+#include "domain/payment.hpp"
 
 using namespace cafe::domain;
 
-TEST(s2_order_id_must_not_be_empty) {
-  CHECK_THROWS_AS(OrderId(""), DomainError);
-  CHECK(OrderId("ORD-0001").value() == "ORD-0001");
+TEST(s2_pay_records_payment_completed) {
+  Payment p(PaymentId("PAY-0001"), OrderId("ORD-0001"), Money(900));
+  (void)p.pay(Money(1000));
+  const auto events = p.pullEvents();
+  CHECK(events.size() == 1);
+  if (events.size() != 1) return;  // 以降の [0] アクセスで落ちないように
+  CHECK(events[0].paymentId == PaymentId("PAY-0001"));
+  CHECK(events[0].orderId == OrderId("ORD-0001"));
+  CHECK(events[0].amount == Money(900));  // 預かり金ではなく請求額
 }
 
-TEST(s2_order_line_subtotal) {
-  const OrderLine line("coffee", Money(450), Quantity(2));
-  CHECK(line.product() == "coffee");
-  CHECK(line.subtotal() == Money(900));
+TEST(s2_pull_events_clears_buffer) {
+  Payment p(PaymentId("PAY-0001"), OrderId("ORD-0001"), Money(900));
+  (void)p.pay(Money(900));
+  (void)p.pullEvents();
+  CHECK(p.pullEvents().empty());
 }
 
-TEST(s2_order_line_rejects_empty_product) {
-  CHECK_THROWS_AS(OrderLine("", Money(450), Quantity(1)), DomainError);
-}
-
-TEST(s2_order_line_with_added_returns_new_line) {
-  const OrderLine line("coffee", Money(450), Quantity(2));
-  const OrderLine more = line.withAdded(Quantity(1));
-  CHECK(more.quantity() == Quantity(3));
-  CHECK(line.quantity() == Quantity(2));  // 元は不変
-}
-
-TEST(s2_new_order_is_empty_draft) {
-  const Order order(OrderId("ORD-0001"));
-  CHECK(order.status() == OrderStatus::Draft);
-  CHECK(order.lines().empty());
-  CHECK(order.total() == Money::zero());
-}
-
-TEST(s2_add_item_and_total) {
-  Order order(OrderId("ORD-0001"));
-  order.addItem("coffee", Money(450), Quantity(2));
-  order.addItem("cake", Money(500), Quantity(1));
-  CHECK(order.lines().size() == 2);
-  CHECK(order.total() == Money(1400));
-}
-
-TEST(s2_entity_equality_is_by_id) {
-  Order a(OrderId("ORD-0001"));
-  const Order b(OrderId("ORD-0001"));
-  a.addItem("coffee", Money(450), Quantity(1));
-  CHECK(a == b);  // 中身が違っても同一ID = 同一エンティティ
-  CHECK(!(a == Order(OrderId("ORD-0002"))));
+TEST(s2_no_event_when_pay_fails) {
+  Payment p(PaymentId("PAY-0001"), OrderId("ORD-0001"), Money(900));
+  CHECK_THROWS_AS(p.pay(Money(100)), DomainError);
+  CHECK(p.pullEvents().empty());
 }

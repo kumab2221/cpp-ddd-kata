@@ -1,7 +1,24 @@
-# C++ DDD Kata — Cycle 1「カフェの注文」
+# C++ DDD Kata — Cycle 2「カフェの注文：支払い」
 
-1日10分 × 6回 = 1サイクル。DDD（ドメイン駆動設計）の**設計判断はこのREADMEに答えとして書いてある**。
-悩むのはC++の書き方だけに限定し、「テストが緑になる」ことを1回の完了条件にする。
+**前サイクルの `src/` をコピーして開始する。** Cycle 1 で作った注文（`Order`）はそのまま残し、横に「支払い」を足していく。
+Cycle 1 のテストは `tests/regression_c1_*.cpp` として**毎回必ず**ビルドされる。新しいコードで古い機能を壊したら、そこで気づける。
+
+```bash
+# 例: Cycle 1 の作業フォルダが ../cycle1 にある場合
+cp -r ../cycle1/src/. src/                 # Windows: robocopy ..\cycle1\src src /E
+cmake -S . -B build -DSESSION=0 && cmake --build build && ./build/kata_tests   # 回帰テストだけ。全部緑なら準備完了
+```
+
+今サイクルは**1回あたり作るファイル1個・テスト3〜4個**に絞っている（Cycle 1 は6回とも8分を超えたため）。例外は S3 で、ポート（インタフェース）を写すファイルが1個増える。
+
+## このサイクルの答え（最初に読む）
+
+- **`Payment`（支払い）は `Order` とは別の集約にする。** 理由：注文の確定はお客さん、支払いの完了はレジ係が行うので、変わるタイミングと守るべきルールが違う。1回の操作で更新する集約は1つだけにすると、整合性の範囲が小さく保てる。
+- **集約どうしは ID で参照する。** `Payment` は `Order` オブジェクトを持たず、`OrderId` だけを持つ。相手の中身が必要なら、イベントやユースケースで値を受け取る。
+- **結果整合性**（あとから整合する設計）：注文を確定した瞬間に支払いを同じ処理で作るのではなく、`OrderPlaced` イベントを受けた側が「支払い待ち」を作る。確定と支払い待ち作成は別々の処理なので、その間はわずかに不整合な時間がある（それを許す設計）。
+- **イベントは「同じものが2回届くかもしれない」前提で受ける。** 受け側は**冪等**（何回処理しても結果が同じ）にする。
+- **イベントの種類は `std::variant` で閉じた集合にする。** 新しいイベントを足したら、`std::visit` している箇所がコンパイルエラーで漏れを教えてくれる。
+- 既存の `OrderApplicationService` は**変更しない**。コールバック `PlacedHandler` に「バスに流す」関数を渡すだけで新しい経路に乗る（回帰テストもそのまま通る）。
 
 ## 10分の進め方（毎回同じ）
 
@@ -11,12 +28,12 @@
 | 2–8分 | `src/` に書く |
 | 8–10分 | ビルド→テスト→`git commit`。緑でなくても止める |
 
-**打ち切りルール**：8分で緑にならなければ `reference/src/` の該当ファイルを見て**手で打ち直す**（コピペ禁止）。翌日はその差分から始める。悩む時間を練習時間に入れないため。
+**打ち切りルール**：8分で緑にならなければ `reference/src/` の該当ファイルを見て**手で打ち直す**（コピペ禁止）。翌日はその差分から始める。
 
 ## ビルド
 
 ```bash
-# 例: S3 まで有効にする（SESSION を毎回 +1 する）
+# 例: S3 まで有効にする（SESSION を毎回 +1 する。0 なら回帰テストだけ）
 cmake -S . -B build -DSESSION=3
 cmake --build build
 ./build/kata_tests            # Windows(MSVC): build\Debug\kata_tests.exe
@@ -24,166 +41,152 @@ cmake --build build
 # 答え合わせ: 模範解答に対して同じテストを回す
 cmake -S . -B build-ref -DSESSION=6 -DUSE_REFERENCE=ON && cmake --build build-ref && ./build-ref/kata_tests
 
-# 依存方向の検査（S6 以降）
+# 依存方向の検査（S6）
 python tools/check_deps.py src
 ```
 
-ヘッダオンリー構成（`.hpp` のみ）なので、ファイルを作るたびに CMake を編集する必要はない。C++20 / g++ 13・MSVC 2022 想定。
+`src/main.cpp`（Cycle 1 の CLI）も毎回ビルドされる。C++20 / g++ 13・MSVC 2022 想定。
 
-## レイヤ構成（最初からクリーンアーキテクチャの形で置く）
+## レイヤ構成（★が今サイクルで増えるファイル）
 
 ```
 src/
-  domain/          ← 何にも依存しない（標準ライブラリのみ）
-  application/     ← domain だけを知る
-  infrastructure/  ← domain のポートを実装する
-  ui/              ← application だけを知る（domain を直接 include しない）
-  main.cpp         ← コンポジションルート：具象を組み立てる唯一の場所
+  domain/
+    payment.hpp                ★ S1, S2  PaymentId / Payment / PaymentCompleted
+    payment_repository.hpp     ★ S3      ポート
+    domain_event.hpp           ★ S4      DomainEvent = std::variant<...>
+  application/
+    event_bus.hpp              ★ S5
+    payment_application_service.hpp ★ S6
+  infrastructure/
+    in_memory_payment_repository.hpp ★ S3
+  ui/ , main.cpp               （今サイクルは変更しない）
 ```
-
-依存は常に**内側（domain）へ**向かう。`tools/check_deps.py` が `#include` から機械的に検査する。
 
 ---
 
-## S1 値オブジェクト：Money / Quantity
+## S1 支払い集約 Payment
 
-**DDDの答え**：金額と数量は「識別子を持たず、値が同じなら同じもの」なので値オブジェクト。範囲チェックをコンストラクタに閉じ込め、**不正な値が存在できない型**にする。演算は自分を書き換えず新しい値を返す。
+**DDDの答え**：`Payment` はエンティティで集約ルート。注文は `OrderId` で参照し、請求額は生成時に `Money` で受け取る（注文の中身は見に行かない）。不変条件は4つ。
 
-作るファイル：`domain/domain_error.hpp`, `domain/quantity.hpp`, `domain/money.hpp`（名前空間 `cafe::domain`）
+1. 生成直後は `Pending`
+2. 預かり金が請求額に足りなければ `DomainError`（ちょうどは OK）
+3. 支払いは1回だけ（`Paid` 後は `DomainError`）
+4. 失敗したら状態は一切変わらない
 
-```cpp
-class DomainError : public std::runtime_error { using std::runtime_error::runtime_error; };
-
-class Quantity {            // 1..99、範囲外は DomainError
-  explicit Quantity(int value);
-  int value() const noexcept;
-  Quantity operator+(const Quantity&) const;   // 結果が99超なら DomainError
-  friend bool operator==(const Quantity&, const Quantity&) = default;
-};
-
-class Money {               // 円、非負、範囲外は DomainError
-  explicit Money(long long yen);
-  static Money zero();
-  long long yen() const noexcept;
-  Money operator+(const Money&) const;
-  Money times(const Quantity&) const;
-  friend bool operator==(const Money&, const Money&) = default;
-};
-```
-
-## S2 識別子・明細・エンティティ
-
-**DDDの答え**：`OrderId` も値オブジェクトにする（`std::string` の取り違えを型で防ぐ）。`OrderLine`（明細）は値オブジェクト。`Order` はエンティティで、**同一性はIDだけで決まる**（中身が違っても同じIDなら同じ注文）。
-
-作るファイル：`domain/order_id.hpp`, `domain/order_line.hpp`, `domain/order.hpp`
+作るファイル：`domain/payment.hpp`（名前空間 `cafe::domain`）
 
 ```cpp
-class OrderId { explicit OrderId(std::string); const std::string& value() const; /* 空なら DomainError, == は値比較 */ };
+class PaymentId { explicit PaymentId(std::string); const std::string& value() const; /* 空なら DomainError, == は値比較 */ };
 
-class OrderLine {           // product が空なら DomainError
-  OrderLine(std::string product, Money unitPrice, Quantity quantity);
-  const std::string& product() const; Money unitPrice() const; Quantity quantity() const;
-  Money subtotal() const;
-  OrderLine withAdded(Quantity more) const;    // 新しい明細を返す
-};
+enum class PaymentStatus { Pending, Paid };
 
-enum class OrderStatus { Draft, Placed };
-
-class Order {
-  explicit Order(OrderId id);                  // 生成直後は Draft・明細なし
-  const OrderId& id() const; OrderStatus status() const;
-  const std::vector<OrderLine>& lines() const; // const参照で公開し、外から書き換えさせない
-  void addItem(const std::string& product, Money unitPrice, Quantity quantity);
-  Money total() const;
-  friend bool operator==(const Order& a, const Order& b);   // id だけで比較
-};
-```
-
-S2 の `addItem` は単純に末尾追加でよい（統合は S3）。
-
-## S3 集約の不変条件
-
-**DDDの答え**：`Order` が**集約ルート**。明細の整合性は Order だけが守る。不変条件は以下の5つ。
-
-1. `Draft` のときだけ `addItem` できる（`Placed` 後は DomainError）
-2. 同じ商品名は1明細に**統合**して数量を足す。単価が違えば DomainError
-3. 明細は最大10行（`kMaxLines = 10`）
-4. 空の注文は `place()` できない／`place()` は1回だけ
-5. **失敗したら状態は一切変わらない**（統合で99超になっても元の数量のまま）
-
-追加するメソッド：`void place();`（Draft → Placed）
-
-ヒント：5 は「新しい値を作ってから代入する」順序にすれば自然に満たせる。`*it = it->withAdded(q);` は `withAdded` が例外を投げれば代入されない。
-
-## S4 ドメインイベント + リポジトリ
-
-**DDDの答え**：
-- 「注文が確定した」はドメインで起きた**事実**なのでイベント `OrderPlaced`（過去形）。集約は**記録するだけ**で、発行はしない（発行はアプリ層の責務）。
-- リポジトリの**インタフェース（ポート）は domain** に置き、実装は infrastructure。リポジトリは**集約単位**（OrderLine 単体のリポジトリは作らない）。
-- `findById` は**コピー**を返す。保存しない変更は反映されない（本物のDBと同じ振る舞いにしておくと、後で差し替えても挙動が変わらない）。
-
-作るファイル：`domain/order_events.hpp`, `domain/order_repository.hpp`, `infrastructure/in_memory_order_repository.hpp`
-
-```cpp
-struct OrderPlaced { OrderId orderId; Money total; };
-
-// Order に追加
-std::vector<OrderPlaced> pullEvents();   // 溜めたイベントを返して空にする（std::exchange が便利）
-
-class OrderRepository {                  // cafe::domain
+class Payment {
  public:
-  virtual ~OrderRepository() = default;
-  virtual OrderId nextId() = 0;          // "ORD-0001", "ORD-0002", ...
-  virtual void save(const Order&) = 0;
-  virtual std::optional<Order> findById(const OrderId&) const = 0;
+  Payment(PaymentId id, OrderId orderId, Money amount);   // Pending で生成
+  const PaymentId& id() const; const OrderId& orderId() const;
+  Money amount() const; PaymentStatus status() const;
+  Money pay(Money tendered);                               // おつりを返す
+  friend bool operator==(const Payment& a, const Payment& b);   // id だけで比較
 };
-
-class InMemoryOrderRepository final : public domain::OrderRepository { /* std::map<std::string, Order> */ };  // cafe::infrastructure
 ```
 
-## S5 アプリケーションサービス（ユースケース）
+ヒント：`Money` に引き算は無い。チェックを通った後なら `Money(tendered.yen() - amount_.yen())` で作れる。
 
-**DDDの答え**：アプリ層は **「取得 → ドメインに委譲 → 保存 → イベント発行」** の手順だけを書く。`if` でビジネスルールを書きたくなったら、それはドメインに移すべきもの。境界では**プリミティブを受け取り、ここで値オブジェクトに変換**する。UIへはドメインオブジェクトではなく**DTO（データ転送用の単純な構造体）**を返す。
+## S2 支払い完了イベント
 
-作るファイル：`application/order_application_service.hpp`（名前空間 `cafe::application`）
+**DDDの答え**：「支払いが完了した」は事実なので `PaymentCompleted`（過去形）。`Order` と同じく、集約は**記録するだけ**で、発行はアプリ層が行う。イベントに入れる金額は預かり金ではなく**請求額**（おつりはレジの都合で、ドメインの事実ではない）。
+
+変更するファイル：`domain/payment.hpp`
 
 ```cpp
-class OrderNotFound : public std::runtime_error { explicit OrderNotFound(const std::string& id); };
+struct PaymentCompleted { PaymentId paymentId; OrderId orderId; Money amount; };
 
-struct OrderSummary { std::string id; std::string status; long long totalYen; std::size_t lineCount; };  // status は "Draft" / "Placed"
+// Payment に追加
+std::vector<PaymentCompleted> pullEvents();   // 溜めたイベントを返して空にする
+```
 
-class OrderApplicationService {
+`pay()` が成功したときだけ1件記録する。
+
+## S3 支払いリポジトリ
+
+**DDDの答え**：リポジトリは集約単位なので `Payment` 用を別に作る。「1注文につき支払いは1件」なので、引き当ては **`OrderId` で行う**（`findByOrderId`）。ID の形式は `PAY-0001` から連番。`findByOrderId` は**コピー**を返す（Cycle 1 と同じ理由）。
+
+作るファイル：`infrastructure/in_memory_payment_repository.hpp`（`cafe::infrastructure`）
+写すファイル：`domain/payment_repository.hpp`（下のポートをそのまま書く。設計判断は済んでいるので悩まない）
+
+```cpp
+class PaymentRepository {                 // cafe::domain
  public:
-  using PlacedHandler = std::function<void(const domain::OrderPlaced&)>;
-  explicit OrderApplicationService(domain::OrderRepository& repo, PlacedHandler onPlaced = {});
-  std::string  createOrder();
-  void         addItem(const std::string& orderId, const std::string& product, long long unitPriceYen, int quantity);
-  void         placeOrder(const std::string& orderId);   // 保存してからイベント発行
-  OrderSummary getOrder(const std::string& orderId) const;
+  virtual ~PaymentRepository() = default;
+  virtual PaymentId nextId() = 0;         // "PAY-0001", "PAY-0002", ...
+  virtual void save(const Payment& payment) = 0;
+  virtual std::optional<Payment> findByOrderId(const OrderId& orderId) const = 0;
+};
+
+class InMemoryPaymentRepository final : public domain::PaymentRepository { /* std::map<std::string, Payment>（キーは注文ID） */ };
+```
+
+## S4 イベントを std::variant にまとめる
+
+**DDDの答え**：このコンテキストで起きるイベントは `OrderPlaced` と `PaymentCompleted` の2種類だけ。継承（基底クラス `Event` + 仮想関数）ではなく `std::variant` で**閉じた集合**として表す。種類を足したとき、`std::visit` の場所がすべてコンパイルエラーになり、対応漏れが起きない。
+
+作るファイル：`domain/domain_event.hpp`
+
+```cpp
+using DomainEvent = std::variant<OrderPlaced, PaymentCompleted>;
+
+std::string eventName(const DomainEvent& event);   // "OrderPlaced" / "PaymentCompleted"（std::visit で書く）
+```
+
+ヒント：C++20 の定番の書き方。
+
+```cpp
+template <class... Ts> struct Overloaded : Ts... { using Ts::operator()...; };
+std::visit(Overloaded{ [](const OrderPlaced&) { ... }, [](const PaymentCompleted&) { ... } }, event);
+```
+
+ヘッダに関数本体を書くので `inline` を付ける。
+
+## S5 イベントバス
+
+**DDDの答え**：イベントを配るのはアプリ層の仕組み（ドメインではない）なので `application/` に置く。今回は**同期型**（`publish` の中で購読者を順に呼ぶ）。購読者は自分の型のイベントだけを受け取る。購読者を呼ぶ順番は購読した順。
+
+作るファイル：`application/event_bus.hpp`（`cafe::application`）
+
+```cpp
+class EventBus {
+ public:
+  template <class E>
+  void subscribe(std::function<void(const E&)> handler);
+  void publish(const domain::DomainEvent& event) const;
+ private:
+  std::vector<std::function<void(const domain::DomainEvent&)>> handlers_;
 };
 ```
 
-## S6 UIアダプタ（CLI）+ コンポジションルート
+ヒント：`subscribe` で「`DomainEvent` を受け取り、`std::get_if<E>` で中身が E のときだけ `handler` を呼ぶ」ラムダに包んで `handlers_` に入れる。
 
-**DDDの答え（クリーンアーキテクチャ側）**：UIは入力を**ユースケース呼び出しに変換して結果を表示するだけ**。`domain/` を include しない。具象クラス（`InMemoryOrderRepository`）を `new`／生成してよいのは `main.cpp` だけ。
+## S6 支払いユースケース
 
-作るファイル：`ui/cli.hpp`, `main.cpp`
+**DDDの答え**：手順は Cycle 1 の S5 と同じ「取得 → ドメインに委譲 → 保存 → イベント発行」。加えて、`OrderPlaced` を受けて支払い待ちを作る `onOrderPlaced` を持つ。これは**冪等**にする（その注文の支払いが既にあれば何もしない。`nextId()` も呼ばない）。
+配線（`OrderPlaced` → バス → `onOrderPlaced`）はコンポジションルートの仕事。テストでは `Wiring` 構造体がその役をする。`main.cpp` への配線と CLI の `pay` コマンドは次サイクルで行う。
+
+作るファイル：`application/payment_application_service.hpp`（`cafe::application`）
 
 ```cpp
-namespace cafe::ui {
-void runCli(std::istream& in, std::ostream& out, application::OrderApplicationService& app);
-}
-```
+class PaymentNotFound : public std::runtime_error { explicit PaymentNotFound(const std::string& orderId); };
 
-| 入力 | 出力 |
-|---|---|
-| `new` | `created ORD-0001` |
-| `add <id> <product> <price> <qty>` | `ok` |
-| `place <id>` | `placed <id>` |
-| `show <id>` | `<id> <Draft|Placed> lines=<n> total=<yen>` |
-| `quit` | （読み取り終了） |
-| 例外・引数不足・未知コマンド | `error: ...` で1行出して継続 |
-| 空行 | 無視 |
+struct PaymentSummary { std::string paymentId; std::string orderId; std::string status; long long amountYen; };  // status は "Pending" / "Paid"
+
+class PaymentApplicationService {
+ public:
+  PaymentApplicationService(domain::PaymentRepository& repo, EventBus& bus);
+  void           onOrderPlaced(const domain::OrderPlaced& e);                     // 支払い待ちを作る（冪等）
+  long long      pay(const std::string& orderId, long long tenderedYen);         // おつり。保存してから PaymentCompleted を bus に発行
+  PaymentSummary getByOrderId(const std::string& orderId) const;                 // 無ければ PaymentNotFound
+};
+```
 
 完了条件：テスト緑 ＋ `python tools/check_deps.py src` が OK。
 
@@ -193,11 +196,7 @@ void runCli(std::istream& in, std::ostream& out, application::OrderApplicationSe
 
 | Cycle | テーマ | 練習するDDD/設計要素 |
 |---|---|---|
-| 2 | 支払い `Payment` を別集約で追加 | 集約間は**IDで参照**、`OrderPlaced` を受けて支払い待ちを作る（結果整合性）、イベントを `std::variant` 化するリファクタ |
-| 3 | 取消・返金と状態遷移 | 状態遷移の網羅、ポリシー（ドメインサービス）、仕様（Specification）パターン |
+| 3 | 取消・返金と状態遷移 | 状態遷移の網羅、ポリシー（ドメインサービス）、仕様（Specification）パターン、例外から `std::expected` への置換。CLI に `pay` を追加し `main.cpp` で支払いを配線 |
 | 4 | ファイル永続化リポジトリ | **インフラ差し替え**：domain/application を1行も変えずに CSV/JSON 実装へ。同じテストを両実装に流す（契約テスト） |
 | 5 | Qt Widgets の UI | Presenter/ViewModel を application と UI の間に置き、CLI と Qt を並存させる |
 | 6 | 別コンテキスト「在庫」 | 境界づけられたコンテキスト、腐敗防止層（ACL：外部モデルを自ドメインの言葉に翻訳する層） |
-
-各サイクルの冒頭（S1の最初の2分）に、そのサイクルの「答え」を README に追記してから始める。
-"# cpp-ddd-kata" 
